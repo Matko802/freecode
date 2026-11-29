@@ -10,6 +10,8 @@
   coreutils,
   patchelf,
   glibc,
+  wayland,
+  libxcb,
 }:
 let
   runtimeInputs = [
@@ -31,6 +33,10 @@ let
     "PATH"
     ":"
     "${lib.makeBinPath runtimeInputs}"
+    "--prefix"
+    "LD_LIBRARY_PATH"
+    ":"
+    "${lib.makeLibraryPath [ wayland libxcb ]}"
     "--set"
     "OPENCODE_NIX_LOADER"
     loader
