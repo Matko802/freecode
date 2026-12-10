@@ -32,7 +32,6 @@ anon_free_key=1
 anon_normal_db="${OPENCODE_ANONYMOUS_SOURCE_DB:-${XDG_DATA_HOME:-${HOME:?}/.local/share}/opencode/opencode.db}"
 anon_backup_done=0
 anon_ephemeral=""
-anon_child_pid=""
 tor_pid=""
 tor_http_port=""
 
@@ -348,11 +347,8 @@ run_anonymous() {
   if [ "$anon_egress" = direct ]; then route="direct (degraded)"; fi
   say "anonymous | $label | egress $route"
   set +e
-  "$bin" "$@" &
-  anon_child_pid=$!
-  wait "$anon_child_pid"
+  "$bin" "$@"
   status=$?
-  anon_child_pid=""
   set -e
   cleanup
   return "$status"
@@ -433,10 +429,6 @@ cleanup() {
     rm -rf "$tmp_dir"
     tmp_dir=""
   fi
-  if [ -n "$anon_child_pid" ] && kill -0 "$anon_child_pid" 2>/dev/null; then
-    kill "$anon_child_pid" 2>/dev/null || true
-  fi
-  anon_child_pid=""
   if [ -n "$tor_pid" ] && kill -0 "$tor_pid" 2>/dev/null; then
     kill "$tor_pid" 2>/dev/null || true
     wait "$tor_pid" 2>/dev/null || true
