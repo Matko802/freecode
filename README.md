@@ -68,11 +68,86 @@ opencode-manager install 2.2.0   # install a specific version
 opencode-manager check           # exit 0 when an update is available
 opencode-manager version         # print the installed version
 opencode-manager path            # print the installed binary path
+opencode-manager anonymous       # run opencode anonymously through Tor
+opencode-manager anonymous on    # anonymize every opencode launch
+opencode-manager anonymous off   # stop anonymizing opencode launches
+opencode-manager anonymous status
+opencode-manager anonymous reset [profile]
+opencode-manager anonymous history
 ```
 
 The picker supports arrows, `j`/`k`, Page Up/Page Down, Home/End, Enter to
 install, and `q` to quit. When stdin is not a terminal it prints the version
 list instead.
+
+## Anonymous mode
+
+Anonymous mode gives every launch a fresh local identity and routes its
+HTTP(S) traffic through Tor. It fails closed: if Tor cannot start, OpenCode is
+not launched, so traffic never falls back to your normal connection.
+
+```bash
+opencode-manager anonymous            # one anonymous launch
+opencode --anonymous                  # same thing, shorter
+opencode --anonymous-profile work     # keep a named anonymous identity
+opencode-manager anonymous on         # always anonymous
+opencode-manager anonymous off        # back to normal launches
+opencode-manager anonymous reset work # wipe a profile and rotate Tor
+opencode-manager anonymous history    # list session backups
+```
+
+What it does:
+
+- Uses a throwaway XDG data/config/cache/state tree, so sessions, projects,
+  logs, and the local service password do not survive the run. Named profiles
+  (`anonymous profile <name>`) keep that tree under `~/.opencode/anonymous/`
+  until `anonymous reset`.
+- Temporary launches save a session-only SQLite snapshot to
+  `~/.opencode/anonymous/history/sessions-<timestamp>.db` before the throwaway
+  tree is deleted. The snapshot keeps sessions, messages, parts, todos,
+  attachments, and the project/workspace metadata needed to read them. It drops
+  credentials, accounts, machine IDs, kv, events, and other non-session tables.
+  `opencode-manager anonymous history` lists the snapshots.
+- Disables the background service inside the anonymous tree, so OpenCode
+  cannot attach to the normal service and its normal data.
+- Starts a private Tor process and forces `HTTP_PROXY`, `HTTPS_PROXY`, and
+  `ALL_PROXY` at an HTTP CONNECT listener. Only loopback is excluded.
+- Requests `SIGNAL NEWNYM` before launch, so each launch gets a fresh circuit.
+- Skips the manager's update check, so the update lookup does not leave from
+  your real address.
+
+Limits you should know:
+
+- Provider API keys and accounts still identify you to that provider. Anonymous
+  mode is only as anonymous as the model endpoint you choose. Free models are
+  the intended route.
+- Tor exits are often rate-limited or blocked by the free model pool. Rotate
+  the profile or retry later.
+- Non-HTTP transports (for example WebSockets or UDP-based integrations) are
+  not guaranteed to use the proxy. Do not rely on anonymous mode for hostile
+  network conditions.
+- Git remotes, repository IDs, and your Git author identity are unchanged.
+  They identify the repository or commit author, not the machine.
+- The first install and the manager's own version lookups are not anonymized;
+  download OpenCode once before relying on anonymous mode. Runtime OpenCode
+  traffic is anonymized.
+- BYOK keys, `~/.gitconfig`, shell history, and files outside the anonymous
+  XDG tree are not isolated. `OPENCODE_API_KEY`, `OPENCODE_PASSWORD`,
+  `OPENCODE_DB`, `OPENCODE_CONFIG*`, and `OPENCODE_SESSION_ID` are cleared for
+  the anonymous process.
+
+Environment overrides:
+
+- `OPENCODE_ANONYMOUS=1` — enable for this launch.
+- `OPENCODE_ANONYMOUS_PROFILE=name` — use a named persistent profile.
+- `OPENCODE_ANONYMOUS_MODE=ephemeral|profile`
+- `OPENCODE_ANONYMOUS_EGRESS=tor|proxy|direct` — default `tor`; `direct` only
+  runs with `OPENCODE_ANONYMOUS_ALLOW_DIRECT=1`.
+- `OPENCODE_ANONYMOUS_PROXY=url` — proxy URL for `egress=proxy`.
+- `OPENCODE_ANONYMOUS_NO_PROXY=list` — override the loopback-only bypass list.
+- `OPENCODE_ANONYMOUS_HISTORY=0` — disable the session backup on exit.
+  `anonymous reset` removes profiles but keeps the session backups in
+  `~/.opencode/anonymous/history/`.
 
 ## Environment
 

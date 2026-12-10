@@ -12,6 +12,8 @@
   glibc,
   wayland,
   libxcb,
+  tor,
+  sqlite,
 }:
 let
   runtimeInputs = [
@@ -22,6 +24,8 @@ let
     gnused
     coreutils
     patchelf
+    tor
+    sqlite
   ];
   loader =
     if stdenv.hostPlatform.isAarch64 then
@@ -40,6 +44,12 @@ let
     "--set"
     "OPENCODE_NIX_LOADER"
     loader
+    "--set"
+    "OPENCODE_TOR_BIN"
+    "${tor}/bin/tor"
+    "--set"
+    "OPENCODE_SQLITE_BIN"
+    "${sqlite}/bin/sqlite3"
   ];
 in
 stdenv.mkDerivation {

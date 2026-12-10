@@ -20,6 +20,308 @@ is_on() {
   esac
 }
 
+anon_conf="$home/anonymous.conf"
+anon_enabled=0
+anon_mode=ephemeral
+anon_profile=default
+anon_egress=tor
+anon_proxy=""
+anon_fail_closed=1
+anon_history=1
+anon_backup_done=0
+anon_ephemeral=""
+anon_child_pid=""
+tor_pid=""
+tor_http_port=""
+
+read_anon_config() {
+  anon_enabled=0
+  anon_mode=ephemeral
+  anon_profile=default
+  anon_egress=tor
+  anon_proxy=""
+  anon_fail_closed=1
+  anon_history=1
+  if [ -f "$anon_conf" ]; then
+    while IFS='=' read -r key value; do
+      value="${value%$'\r'}"
+      case "$key" in
+        enabled) anon_enabled="$value" ;;
+        mode) anon_mode="$value" ;;
+        profile) anon_profile="$value" ;;
+        egress) anon_egress="$value" ;;
+        proxy) anon_proxy="$value" ;;
+        fail_closed) anon_fail_closed="$value" ;;
+        history) anon_history="$value" ;;
+      esac
+    done < "$anon_conf"
+  fi
+  if [ -n "${OPENCODE_ANONYMOUS:-}" ]; then
+    if is_on "$OPENCODE_ANONYMOUS"; then anon_enabled=1; else anon_enabled=0; fi
+  fi
+  if [ -n "${OPENCODE_ANONYMOUS_MODE:-}" ]; then anon_mode="$OPENCODE_ANONYMOUS_MODE"; fi
+  if [ -n "${OPENCODE_ANONYMOUS_PROFILE:-}" ]; then
+    anon_mode=profile
+    anon_profile="$OPENCODE_ANONYMOUS_PROFILE"
+  fi
+  if [ -n "${OPENCODE_ANONYMOUS_EGRESS:-}" ]; then anon_egress="$OPENCODE_ANONYMOUS_EGRESS"; fi
+  if [ -n "${OPENCODE_ANONYMOUS_PROXY:-}" ]; then anon_proxy="$OPENCODE_ANONYMOUS_PROXY"; fi
+  if [ -n "${OPENCODE_ANONYMOUS_FAIL_CLOSED:-}" ]; then
+    if is_on "$OPENCODE_ANONYMOUS_FAIL_CLOSED"; then anon_fail_closed=1; else anon_fail_closed=0; fi
+  fi
+  if [ -n "${OPENCODE_ANONYMOUS_HISTORY:-}" ]; then
+    if is_on "$OPENCODE_ANONYMOUS_HISTORY"; then anon_history=1; else anon_history=0; fi
+  fi
+  case "$anon_mode" in
+    ephemeral|profile) ;;
+    *) anon_mode=ephemeral ;;
+  esac
+  case "$anon_profile" in
+    ""|*/*|.*) anon_profile=default ;;
+  esac
+  case "$anon_egress" in
+    tor|proxy|direct) ;;
+    *) anon_egress=tor ;;
+  esac
+}
+
+save_anon_config() {
+  mkdir -p "$home"
+  {
+    printf 'enabled=%s\n' "$anon_enabled"
+    printf 'mode=%s\n' "$anon_mode"
+    printf 'profile=%s\n' "$anon_profile"
+    printf 'egress=%s\n' "$anon_egress"
+    printf 'proxy=%s\n' "$anon_proxy"
+    printf 'fail_closed=%s\n' "$anon_fail_closed"
+    printf 'history=%s\n' "$anon_history"
+  } > "$anon_conf.tmp"
+  mv -f "$anon_conf.tmp" "$anon_conf"
+}
+
+port_busy() {
+  local port="$1"
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null
+}
+
+pick_tor_ports() {
+  local attempt http ctl
+  for attempt in $(seq 1 64); do
+    http=$(( 20000 + RANDOM % 30000 ))
+    ctl=$(( http + 1 ))
+    if ! port_busy "$http" && ! port_busy "$ctl"; then
+      printf '%s %s\n' "$http" "$ctl"
+      return 0
+    fi
+  done
+  return 1
+}
+
+send_newnym() {
+  local ctl="$1" cookie="$2" hex line
+  [ -r "$cookie" ] || return 1
+  hex="$(od -An -tx1 "$cookie" | tr -d ' \n')"
+  (
+    exec 9<>"/dev/tcp/127.0.0.1/$ctl" || exit 1
+    printf 'AUTHENTICATE %s\r\nSIGNAL NEWNYM\r\nQUIT\r\n' "$hex" >&9
+    for _ in 1 2 3; do
+      IFS= read -r -t 3 line <&9 || break
+    done
+  ) 2>/dev/null
+}
+
+start_tor() {
+  local root="$1" dir http ctl deadline
+  local tor_bin="${OPENCODE_TOR_BIN:-tor}"
+  if ! command -v "$tor_bin" >/dev/null 2>&1; then
+    say "Tor is not installed; cannot anonymize egress"
+    return 1
+  fi
+  dir="$root/tor"
+  mkdir -p "$dir/data"
+  chmod 700 "$root" "$dir" "$dir/data" 2>/dev/null || true
+  if ! read -r http ctl < <(pick_tor_ports); then
+    say "could not find free ports for Tor"
+    return 1
+  fi
+  {
+    printf 'SocksPort 0\n'
+    printf 'HTTPTunnelPort 127.0.0.1:%s\n' "$http"
+    printf 'ControlPort 127.0.0.1:%s\n' "$ctl"
+    printf 'CookieAuthentication 1\n'
+    printf 'DataDirectory %s\n' "$dir/data"
+    printf 'ClientOnly 1\n'
+    printf 'AvoidDiskWrites 1\n'
+    printf 'Log notice file %s\n' "$dir/tor.log"
+  } > "$dir/torrc"
+  env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
+    "$tor_bin" -f "$dir/torrc" --quiet >/dev/null 2>&1 &
+  tor_pid=$!
+  deadline=$(( $(date +%s) + 75 ))
+  while :; do
+    if grep -q 'Bootstrapped 100%' "$dir/tor.log" 2>/dev/null; then
+      break
+    fi
+    if ! kill -0 "$tor_pid" 2>/dev/null; then
+      say "Tor exited before it finished bootstrapping"
+      tor_pid=""
+      return 1
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      say "Tor did not bootstrap within 75 seconds"
+      tor_pid=""
+      return 1
+    fi
+    sleep 0.5
+  done
+  send_newnym "$ctl" "$dir/data/control_auth_cookie" || say "could not request a fresh Tor circuit"
+  tor_http_port="$http"
+  return 0
+}
+
+set_proxy() {
+  local proxy="$1"
+  export HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy"
+  export http_proxy="$proxy" https_proxy="$proxy" all_proxy="$proxy"
+  export NO_PROXY="${OPENCODE_ANONYMOUS_NO_PROXY:-127.0.0.1,localhost,::1,::ffff:127.0.0.1}"
+  export no_proxy="$NO_PROXY"
+}
+
+clear_proxy() {
+  unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+  export NO_PROXY="${OPENCODE_ANONYMOUS_NO_PROXY:-127.0.0.1,localhost,::1,::ffff:127.0.0.1}"
+  export no_proxy="$NO_PROXY"
+}
+
+backup_anon_history() {
+  local root="$1" db copy stamp dest sqlite_bin tables table count keep
+  [ "$anon_history" = 1 ] || return 0
+  [ "$anon_backup_done" = 1 ] && return 0
+  anon_backup_done=1
+  db="$root/data/opencode/opencode.db"
+  [ -f "$db" ] || return 0
+  sqlite_bin="${OPENCODE_SQLITE_BIN:-}"
+  if [ -z "$sqlite_bin" ]; then
+    sqlite_bin="$(command -v sqlite3 || true)"
+  fi
+  if [ -z "$sqlite_bin" ] || ! command -v "$sqlite_bin" >/dev/null 2>&1; then
+    say "sqlite3 is not available; session history was not backed up"
+    return 0
+  fi
+  mkdir -p "$home/anonymous/history"
+  chmod 700 "$home/anonymous" "$home/anonymous/history" 2>/dev/null || true
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  dest="$home/anonymous/history/sessions-$stamp-$$.db"
+  copy="$root/history.db"
+  rm -f "$copy"
+  if ! "$sqlite_bin" "$db" ".backup '$copy'" >/dev/null 2>&1; then
+    say "could not snapshot the anonymous database"
+    return 0
+  fi
+  keep=" __drizzle_migrations migration session session_v2 session_message session_part message part todo permission session_share session_inbox project project_directory worktree workspace space blob blob_ref blob_v2 artifact "
+  tables="$("$sqlite_bin" "$copy" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>/dev/null || true)"
+  for table in $tables; do
+    case "$keep" in
+      *" $table "*) ;;
+      *) "$sqlite_bin" "$copy" "PRAGMA foreign_keys=OFF; DROP TABLE IF EXISTS \"$table\";" >/dev/null 2>&1 || true ;;
+    esac
+  done
+  count="$("$sqlite_bin" "$copy" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_v2';" 2>/dev/null || true)"
+  if [ "$count" = 1 ]; then
+    count="$("$sqlite_bin" "$copy" "SELECT count(*) FROM session_v2;" 2>/dev/null || true)"
+  else
+    count="$("$sqlite_bin" "$copy" "SELECT count(*) FROM session;" 2>/dev/null || true)"
+  fi
+  if [ -z "$count" ] || [ "$count" = 0 ]; then
+    rm -f "$copy"
+    return 0
+  fi
+  "$sqlite_bin" "$copy" "VACUUM;" >/dev/null 2>&1 || true
+  if ! mv -f "$copy" "$dest"; then
+    rm -f "$copy"
+    return 0
+  fi
+  chmod 600 "$dest" 2>/dev/null || true
+  say "saved session history to $dest"
+}
+
+run_anonymous() {
+  local root proxy status label route base
+  read_anon_config
+  case "$anon_mode" in
+    profile)
+      root="$home/anonymous/$anon_profile"
+      ;;
+    ephemeral)
+      base="${XDG_RUNTIME_DIR:-/tmp}"
+      [ -d "$base" ] || base=/tmp
+      anon_ephemeral="$(mktemp -d "$base/opencode-anon.XXXXXX")" || {
+        say "could not create an anonymous runtime directory"
+        return 1
+      }
+      chmod 700 "$anon_ephemeral" 2>/dev/null || true
+      root="$anon_ephemeral"
+      ;;
+  esac
+  mkdir -p "$root/data" "$root/config/opencode" "$root/cache" "$root/state" "$root/tmp"
+  printf '{"disabled":true}\n' > "$root/config/opencode/service.json"
+  unset OPENCODE_API_KEY OPENCODE_DB OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR
+  unset OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD OPENCODE_SESSION_ID OPENCODE_MODELS_PATH
+  export XDG_DATA_HOME="$root/data"
+  export XDG_CONFIG_HOME="$root/config"
+  export XDG_CACHE_HOME="$root/cache"
+  export XDG_STATE_HOME="$root/state"
+  export TMPDIR="$root/tmp" TMP="$root/tmp" TEMP="$root/tmp"
+  export OPENCODE_MANAGER_CHILD=1
+  export OPENCODE_DISABLE_AUTOUPDATE=1
+  export DO_NOT_TRACK=1
+  export OPENCODE_ANONYMOUS=1
+  export OPENCODE_ANONYMOUS_ACTIVE=1
+  proxy=""
+  case "$anon_egress" in
+    tor)
+      if ! start_tor "$root"; then
+        if is_on "$anon_fail_closed"; then
+          say "refusing to launch without anonymized egress"
+          return 1
+        fi
+        say "Tor failed; continuing without anonymized egress"
+      else
+        proxy="http://127.0.0.1:$tor_http_port"
+      fi
+      ;;
+    proxy)
+      if [ -z "$anon_proxy" ]; then
+        say "anonymous egress is 'proxy' but no proxy is configured"
+        return 1
+      fi
+      proxy="$anon_proxy"
+      ;;
+    direct)
+      if ! is_on "${OPENCODE_ANONYMOUS_ALLOW_DIRECT:-}"; then
+        say "direct egress is disabled; set OPENCODE_ANONYMOUS_ALLOW_DIRECT=1 to override"
+        return 1
+      fi
+      ;;
+  esac
+  if [ -n "$proxy" ]; then set_proxy "$proxy"; else clear_proxy; fi
+  label="ephemeral"
+  if [ "$anon_mode" = profile ]; then label="profile $anon_profile"; fi
+  route="$anon_egress"
+  if [ "$anon_egress" = proxy ]; then route="proxy $proxy"; fi
+  if [ "$anon_egress" = direct ]; then route="direct (degraded)"; fi
+  say "anonymous | $label | egress $route"
+  set +e
+  "$bin" "$@" &
+  anon_child_pid=$!
+  wait "$anon_child_pid"
+  status=$?
+  anon_child_pid=""
+  set -e
+  cleanup
+  return "$status"
+}
+
 esc=$'\033'
 use_color=0
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
@@ -94,6 +396,22 @@ cleanup() {
   if [ -n "$tmp_dir" ]; then
     rm -rf "$tmp_dir"
     tmp_dir=""
+  fi
+  if [ -n "$anon_child_pid" ] && kill -0 "$anon_child_pid" 2>/dev/null; then
+    kill "$anon_child_pid" 2>/dev/null || true
+  fi
+  anon_child_pid=""
+  if [ -n "$tor_pid" ] && kill -0 "$tor_pid" 2>/dev/null; then
+    kill "$tor_pid" 2>/dev/null || true
+    wait "$tor_pid" 2>/dev/null || true
+  fi
+  tor_pid=""
+  if [ -n "$anon_ephemeral" ] && [ "$anon_backup_done" = 0 ]; then
+    backup_anon_history "$anon_ephemeral" || true
+  fi
+  if [ -n "$anon_ephemeral" ]; then
+    rm -rf "$anon_ephemeral"
+    anon_ephemeral=""
   fi
 }
 trap cleanup EXIT
@@ -644,6 +962,14 @@ commands:
   check             print the latest version; exit 0 if an update is available
   version           print the installed version
   path              print the installed binary path
+  anonymous [args]  run opencode anonymously through Tor
+  anonymous on      anonymize every opencode launch
+  anonymous off     stop anonymizing opencode launches
+  anonymous status  show anonymous mode settings
+  anonymous ephemeral
+  anonymous profile <name>
+  anonymous reset [name]
+  anonymous history
   help              show this help
 EOF
 }
@@ -708,6 +1034,120 @@ if [ -n "${OPENCODE_MANAGER_MODE:-}" ]; then
     path)
       printf '%s\n' "$bin"
       ;;
+    anonymous|anon)
+      shift
+      anon_sub="${1:-run}"
+      case "$anon_sub" in
+        on)
+          read_anon_config
+          anon_enabled=1
+          save_anon_config
+          say "anonymous mode enabled (${anon_mode})"
+          ;;
+        off)
+          read_anon_config
+          anon_enabled=0
+          save_anon_config
+          say "anonymous mode disabled"
+          ;;
+        ephemeral)
+          read_anon_config
+          anon_mode=ephemeral
+          anon_enabled=1
+          save_anon_config
+          say "anonymous mode enabled (ephemeral)"
+          ;;
+        profile)
+          anon_name="${2:-}"
+          case "$anon_name" in
+            ""|*/*|.*)
+              say "usage: opencode-manager anonymous profile <name>"
+              exit 1
+              ;;
+          esac
+          read_anon_config
+          anon_mode=profile
+          anon_profile="$anon_name"
+          anon_enabled=1
+          save_anon_config
+          say "anonymous mode enabled (profile ${anon_profile})"
+          ;;
+        status)
+          read_anon_config
+          if is_on "$anon_enabled"; then
+            printf 'anonymous: enabled\n'
+          else
+            printf 'anonymous: disabled\n'
+          fi
+          printf 'mode: %s\n' "$anon_mode"
+          if [ "$anon_mode" = profile ]; then
+            printf 'profile: %s\n' "$anon_profile"
+            printf 'profile dir: %s\n' "$home/anonymous/$anon_profile"
+          fi
+          printf 'egress: %s\n' "$anon_egress"
+          if [ "$anon_egress" = proxy ]; then printf 'proxy: %s\n' "$anon_proxy"; fi
+          if is_on "$anon_history"; then printf 'history: enabled\n'; else printf 'history: disabled\n'; fi
+          printf 'history dir: %s\n' "$home/anonymous/history"
+          if command -v "${OPENCODE_TOR_BIN:-tor}" >/dev/null 2>&1; then
+            printf 'tor: available\n'
+          else
+            printf 'tor: missing\n'
+          fi
+          ;;
+        history)
+          dir="$home/anonymous/history"
+          shopt -s nullglob
+          files=("$dir"/sessions-*.db)
+          shopt -u nullglob
+          if [ "${#files[@]}" -eq 0 ]; then
+            printf 'no session backups in %s\n' "$dir"
+            exit 0
+          fi
+          printf '%s session backup(s) in %s\n' "${#files[@]}" "$dir"
+          ls -1t "$dir"/sessions-*.db
+          ;;
+        reset)
+          read_anon_config
+          anon_name="${2:-$anon_profile}"
+          case "$anon_name" in
+            ""|*/*|.*)
+              say "usage: opencode-manager anonymous reset [name]"
+              exit 1
+              ;;
+          esac
+          rm -rf "${home:?}/anonymous/$anon_name"
+          rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/opencode-anon.* 2>/dev/null || true
+          say "rotated anonymous profile ${anon_name}"
+          ;;
+        run|start)
+          shift
+          installed="$(installed_version || true)"
+          if [ -z "$installed" ]; then
+            latest="$(latest_version)"
+            if [ -z "$latest" ]; then
+              say "opencode is not installed and the latest version could not be determined"
+              exit 1
+            fi
+            install_version "$latest"
+          fi
+          run_anonymous "$@"
+          exit $?
+          ;;
+        *)
+          installed="$(installed_version || true)"
+          if [ -z "$installed" ]; then
+            latest="$(latest_version)"
+            if [ -z "$latest" ]; then
+              say "opencode is not installed and the latest version could not be determined"
+              exit 1
+            fi
+            install_version "$latest"
+          fi
+          run_anonymous "$@"
+          exit $?
+          ;;
+      esac
+      ;;
     help|-h|--help)
       usage
       ;;
@@ -731,6 +1171,39 @@ if [ -z "$installed" ]; then
   installed="$latest"
 fi
 
+if is_on "${OPENCODE_ANONYMOUS_ACTIVE:-}"; then
+  export OPENCODE_MANAGER_CHILD=1
+  export OPENCODE_DISABLE_AUTOUPDATE=1
+  exec "$bin" "$@"
+fi
+
+anon_request=0
+anon_force_profile=""
+case "${1:-}" in
+  --anonymous)
+    anon_request=1
+    shift
+    ;;
+  --anonymous-profile)
+    if [ -z "${2:-}" ]; then
+      say "--anonymous-profile needs a profile name"
+      exit 1
+    fi
+    anon_request=1
+    anon_force_profile="$2"
+    shift 2
+    ;;
+esac
+
+read_anon_config
+if [ -n "$anon_force_profile" ]; then
+  export OPENCODE_ANONYMOUS_MODE=profile
+  export OPENCODE_ANONYMOUS_PROFILE="$anon_force_profile"
+  anon_mode=profile
+  anon_profile="$anon_force_profile"
+fi
+if is_on "$anon_enabled"; then anon_config_on=1; else anon_config_on=0; fi
+
 case "${1:-}" in
   -v|--version|-h|--help)
     export OPENCODE_MANAGER_CHILD=1
@@ -739,7 +1212,7 @@ case "${1:-}" in
     ;;
 esac
 
-if [ -z "${OPENCODE_MANAGER_CHILD:-}" ] && ! is_on "${OPENCODE_NO_UPDATE:-}"; then
+if [ "$anon_config_on" = 0 ] && [ "$anon_request" = 0 ] && [ -z "${OPENCODE_MANAGER_CHILD:-}" ] && ! is_on "${OPENCODE_NO_UPDATE:-}"; then
   if [ -t 0 ] || is_on "${OPENCODE_AUTO_UPDATE:-}"; then
     latest="$(latest_version)"
     if [ -n "$latest" ] && version_gt "$latest" "$installed"; then
@@ -761,6 +1234,11 @@ if [ -z "${OPENCODE_MANAGER_CHILD:-}" ] && ! is_on "${OPENCODE_NO_UPDATE:-}"; th
       fi
     fi
   fi
+fi
+
+if [ "$anon_config_on" = 1 ] || [ "$anon_request" = 1 ]; then
+  run_anonymous "$@"
+  exit $?
 fi
 
 export OPENCODE_MANAGER_CHILD=1
