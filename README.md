@@ -115,9 +115,19 @@ What it does:
 - Requests `SIGNAL NEWNYM` before launch, so each launch gets a fresh circuit.
 - Skips the manager's update check, so the update lookup does not leave from
   your real address.
+- Reuses the active `OpenCode Console` free key from your normal profile,
+  because the free model pool rejects requests without one. Set
+  `OPENCODE_ANONYMOUS_API_KEY` to use a dedicated key, or
+  `OPENCODE_ANONYMOUS_USE_FREE_KEY=0` to send no key at all.
 
 Limits you should know:
 
+- The reused free key is the main correlation point: OpenCode can tell that
+  anonymous launches share that key, even though they use different XDG trees
+  and Tor circuits. Use a separate OpenCode account or a dedicated
+  `OPENCODE_ANONYMOUS_API_KEY` if that matters.
+- Free models without a key are heavily limited. This is why anonymous mode
+  reuses the key by default.
 - Provider API keys and accounts still identify you to that provider. Anonymous
   mode is only as anonymous as the model endpoint you choose. Free models are
   the intended route.
@@ -148,6 +158,11 @@ Environment overrides:
 - `OPENCODE_ANONYMOUS_HISTORY=0` — disable the session backup on exit.
   `anonymous reset` removes profiles but keeps the session backups in
   `~/.opencode/anonymous/history/`.
+- `OPENCODE_ANONYMOUS_API_KEY=key` — use a dedicated free key instead of reusing
+  the normal profile's `OpenCode Console` key.
+- `OPENCODE_ANONYMOUS_USE_FREE_KEY=0` — send no free key at all.
+- `OPENCODE_ANONYMOUS_SOURCE_DB=path` — read the reusable free key from another
+  OpenCode database.
 
 ## Environment
 

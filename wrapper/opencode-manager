@@ -28,6 +28,8 @@ anon_egress=tor
 anon_proxy=""
 anon_fail_closed=1
 anon_history=1
+anon_free_key=1
+anon_normal_db="${OPENCODE_ANONYMOUS_SOURCE_DB:-${XDG_DATA_HOME:-${HOME:?}/.local/share}/opencode/opencode.db}"
 anon_backup_done=0
 anon_ephemeral=""
 anon_child_pid=""
@@ -42,6 +44,7 @@ read_anon_config() {
   anon_proxy=""
   anon_fail_closed=1
   anon_history=1
+  anon_free_key=1
   if [ -f "$anon_conf" ]; then
     while IFS='=' read -r key value; do
       value="${value%$'\r'}"
@@ -53,6 +56,7 @@ read_anon_config() {
         proxy) anon_proxy="$value" ;;
         fail_closed) anon_fail_closed="$value" ;;
         history) anon_history="$value" ;;
+        free_key) anon_free_key="$value" ;;
       esac
     done < "$anon_conf"
   fi
@@ -71,6 +75,9 @@ read_anon_config() {
   fi
   if [ -n "${OPENCODE_ANONYMOUS_HISTORY:-}" ]; then
     if is_on "$OPENCODE_ANONYMOUS_HISTORY"; then anon_history=1; else anon_history=0; fi
+  fi
+  if [ -n "${OPENCODE_ANONYMOUS_USE_FREE_KEY:-}" ]; then
+    if is_on "$OPENCODE_ANONYMOUS_USE_FREE_KEY"; then anon_free_key=1; else anon_free_key=0; fi
   fi
   case "$anon_mode" in
     ephemeral|profile) ;;
@@ -95,6 +102,7 @@ save_anon_config() {
     printf 'proxy=%s\n' "$anon_proxy"
     printf 'fail_closed=%s\n' "$anon_fail_closed"
     printf 'history=%s\n' "$anon_history"
+    printf 'free_key=%s\n' "$anon_free_key"
   } > "$anon_conf.tmp"
   mv -f "$anon_conf.tmp" "$anon_conf"
 }
@@ -245,8 +253,32 @@ backup_anon_history() {
   say "saved session history to $dest"
 }
 
+free_anon_key() {
+  local sqlite_bin key
+  if [ -n "${OPENCODE_ANONYMOUS_API_KEY:-}" ]; then
+    printf '%s\n' "$OPENCODE_ANONYMOUS_API_KEY"
+    return 0
+  fi
+  [ "$anon_free_key" = 1 ] || return 0
+  sqlite_bin="${OPENCODE_SQLITE_BIN:-}"
+  if [ -z "$sqlite_bin" ]; then
+    sqlite_bin="$(command -v sqlite3 || true)"
+  fi
+  if [ -z "$sqlite_bin" ] || ! command -v "$sqlite_bin" >/dev/null 2>&1; then
+    return 0
+  fi
+  [ -f "$anon_normal_db" ] || return 0
+  key="$(
+    "$sqlite_bin" "file:$anon_normal_db?mode=ro" \
+      "select value from credential where label='OpenCode Console' and active=1 limit 1;" 2>/dev/null \
+      | sed -n 's/.*"key":"\([^"]*\)".*/\1/p' | head -n 1 || true
+  )"
+  [ -n "$key" ] || return 0
+  printf '%s\n' "$key"
+}
+
 run_anonymous() {
-  local root proxy status label route base
+  local root proxy status label route base free_key
   read_anon_config
   case "$anon_mode" in
     profile)
@@ -267,6 +299,10 @@ run_anonymous() {
   printf '{"disabled":true}\n' > "$root/config/opencode/service.json"
   unset OPENCODE_API_KEY OPENCODE_DB OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR
   unset OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD OPENCODE_SESSION_ID OPENCODE_MODELS_PATH
+  free_key="$(free_anon_key)"
+  if [ -n "$free_key" ]; then
+    export OPENCODE_API_KEY="$free_key"
+  fi
   export XDG_DATA_HOME="$root/data"
   export XDG_CONFIG_HOME="$root/config"
   export XDG_CACHE_HOME="$root/cache"
@@ -1088,6 +1124,17 @@ if [ -n "${OPENCODE_MANAGER_MODE:-}" ]; then
           if [ "$anon_egress" = proxy ]; then printf 'proxy: %s\n' "$anon_proxy"; fi
           if is_on "$anon_history"; then printf 'history: enabled\n'; else printf 'history: disabled\n'; fi
           printf 'history dir: %s\n' "$home/anonymous/history"
+          if is_on "$anon_free_key"; then
+            if [ -n "${OPENCODE_ANONYMOUS_API_KEY:-}" ]; then
+              printf 'free key: OPENCODE_ANONYMOUS_API_KEY\n'
+            elif [ -n "$(free_anon_key)" ]; then
+              printf 'free key: reused from %s\n' "$anon_normal_db"
+            else
+              printf 'free key: not found in %s\n' "$anon_normal_db"
+            fi
+          else
+            printf 'free key: disabled\n'
+          fi
           if command -v "${OPENCODE_TOR_BIN:-tor}" >/dev/null 2>&1; then
             printf 'tor: available\n'
           else
