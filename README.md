@@ -32,8 +32,13 @@ Two packages ship from this flake:
 
 The fork keeps LarpCode's normal data directory, so projects, workspaces and
 session history are persistent and visible across launches, exactly like
-LarpCode. Use LarpCode's Reset action (deep reset) or remove the profile
-directory when you want to wipe history and rotate the local fingerprint.
+LarpCode. When you want a clean identity, use the built-in deep reset, which
+wipes sessions/projects/events and rotates the fingerprint and Tor circuit:
+
+```bash
+larpcode reset --deep               # wipe history, rotate fingerprint + Tor circuit
+larpcode reset --deep --nuke-credentials
+```
 
 Tor's data directory defaults to `$XDG_DATA_HOME/opencode/tor`. The Tor binary
 comes from nixpkgs through `LARPCODE_TOR_BIN`.
