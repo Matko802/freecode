@@ -16,11 +16,13 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
+        larpcode = pkgs.callPackage ./larpcode.nix { };
         opencode-manager = pkgs.callPackage ./package.nix { };
-        default = opencode-manager;
+        default = larpcode;
       });
 
       overlays.default = final: _prev: {
+        larpcode = final.callPackage ./larpcode.nix { };
         opencode-manager = final.callPackage ./package.nix { };
       };
     };

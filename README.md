@@ -1,4 +1,48 @@
-# opencode-manager
+# opencode-flake
+
+Two packages ship from this flake:
+
+- `larpcode` (default) — a source build of
+  [LarpCode](https://github.com/Tazmyan/LarpCode), an OpenCode fork, hardened so
+  every external connection leaves through a bundled Tor process. This is the
+  anonymized base.
+- `opencode-manager` — the older self-updating OpenCode downloader, kept for
+  normal (non-anonymous) version management.
+
+## LarpCode fork
+
+`packages.larpcode` builds LarpCode 1.0.2 from upstream and applies
+`larpcode-anon.patch`. The patch removes the original allowlist that only sent
+`opencode.ai` traffic through Tor:
+
+- Every non-loopback `fetch` (in-process and the global override) goes through
+  the Tor SOCKS5 port, including BYOK providers, model catalogs, update checks,
+  auth, and plugins.
+- `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` point at Tor's HTTP CONNECT
+  tunnel, so Bun's native fetch, WebSocket clients and child processes inherit
+  the same route.
+- Tor binds an `HTTPTunnelPort` next to SOCKS5 and the control port. A leftover
+  Tor without the tunnel is shut down and replaced instead of being reused with
+  a dead proxy port.
+- There is no direct fallback. If Tor is not running or cannot bootstrap, the
+  request fails instead of leaking from your real address. The wrapper sets
+  `LARPCODE_FORCE_TOR=1` and `LARPCODE_EGRESS=tor`, so this is always on.
+- Requests wait for Tor to become ready (up to 20 s) instead of failing during
+  the first bootstrap.
+
+The fork keeps LarpCode's normal data directory, so projects, workspaces and
+session history are persistent and visible across launches, exactly like
+LarpCode. Use LarpCode's Reset action (deep reset) or remove the profile
+directory when you want to wipe history and rotate the local fingerprint.
+
+Tor's data directory defaults to `$XDG_DATA_HOME/opencode/tor`. The Tor binary
+comes from nixpkgs through `LARPCODE_TOR_BIN`.
+
+```bash
+nix run github:Matko802/opencode-flake
+```
+
+## opencode-manager
 
 A small Nix package that installs a self-updating OpenCode manager. The Nix
 store only contains the manager script; the actual OpenCode binary is fetched
@@ -8,12 +52,6 @@ from official release tarballs into `~/.opencode`.
 - Tarballs: official `@opencode/cli-<platform>` packages from the npm registry
 - Manager install dir: `${OPENCODE_HOME:-~/.opencode}`
 - Platforms: `x86_64-linux`, `aarch64-linux`
-
-## Try it
-
-```bash
-nix run github:Matko802/opencode-flake
-```
 
 The package provides two commands:
 
@@ -52,7 +90,8 @@ nixpkgs.overlays = [ inputs.opencode-manager.overlays.default ];
 
 ```nix
 environment.systemPackages = with pkgs; [
-  opencode-manager
+  larpcode # hardened LarpCode fork, Tor-only egress
+  # opencode-manager # optional legacy manager
 ];
 ```
 
@@ -163,6 +202,9 @@ Environment overrides:
 - `OPENCODE_ANONYMOUS_USE_FREE_KEY=0` — send no free key at all.
 - `OPENCODE_ANONYMOUS_SOURCE_DB=path` — read the reusable free key from another
   OpenCode database.
+- `OPENCODE_ANONYMOUS_BIN=path` — launch a different binary in anonymous mode.
+  Point this at `larpcode` to use the hardened fork instead of the downloaded
+  OpenCode release.
 
 ## Environment
 

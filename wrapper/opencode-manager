@@ -347,7 +347,7 @@ run_anonymous() {
   if [ "$anon_egress" = direct ]; then route="direct (degraded)"; fi
   say "anonymous | $label | egress $route"
   set +e
-  "$bin" "$@"
+  "${OPENCODE_ANONYMOUS_BIN:-$bin}" "$@"
   status=$?
   set -e
   cleanup
