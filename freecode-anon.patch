@@ -681,3 +681,64 @@ index 483eee0..5f313cc 100644
 -- 
 2.56.1
 
+diff --git a/packages/util/src/larpcode-impersonate-fetch.ts b/packages/util/src/larpcode-impersonate-fetch.ts
+index 0854abe..5293630 100644
+--- a/packages/util/src/larpcode-impersonate-fetch.ts
++++ b/packages/util/src/larpcode-impersonate-fetch.ts
+@@ -508,7 +508,12 @@ const compactMessage = (message: unknown, max = 4000) => {
+ // Pollinations accepts a much smaller body than the agent normally sends.
+ // The full system prompt, tool schemas and history can reach 80k tokens, and
+ // the anonymous endpoint then sits on the request instead of answering. Keep
+-// a short directive, a clipped system prompt and the last few turns.
++// a short directive, a clipped system prompt and the newest messages that fit
++// the provider's input budget. The budget keeps a long session's recent
++// context instead of dropping everything before a fixed six-message window.
++const FALLBACK_HISTORY_MAX = 24_000
++const FALLBACK_MESSAGE_MAX = 4_000
++
+ function compactFallbackMessages(messages: unknown[]) {
+   const directive = {
+     role: "system",
+@@ -516,7 +521,15 @@ function compactFallbackMessages(messages: unknown[]) {
+   }
+   const system = messages.filter((message) => (message as { role?: unknown } | null)?.role === "system")
+   const rest = messages.filter((message) => (message as { role?: unknown } | null)?.role !== "system")
+-  const tail = rest.slice(-6).map((message) => compactMessage(message))
++  const tail: unknown[] = []
++  let used = 0
++  for (let index = rest.length - 1; index >= 0; index--) {
++    const message = compactMessage(rest[index], FALLBACK_MESSAGE_MAX)
++    const size = JSON.stringify(message)?.length ?? 0
++    if (tail.length > 0 && used + size > FALLBACK_HISTORY_MAX) break
++    tail.unshift(message)
++    used += size
++  }
+   if (!system.length) return [directive, ...tail]
+   return [directive, { role: "system", content: compactSystem((system[0] as { content?: unknown }).content) }, ...tail]
+ }
+@@ -1082,9 +1095,9 @@ async function impersonateFetchViaSubprocess(
+     let sampleHeadLen = 0
+     let responseStatus = 0
+     let responseContentType = ""
+-    // A 429 carries a small JSON body. Buffer it instead of resolving the
+-    // Response so we can inspect FreeUsageLimitError and switch providers
+-    // before the AI SDK ever sees the error.
++    // A quota refusal carries a small JSON body under 403 or 429. Buffer it
++    // instead of resolving the Response so we can inspect FreeUsageLimitError
++    // and switch providers before the AI SDK ever sees the error.
+     let errorBuffering = false
+     let errorStatus = 0
+     let errorHeaders: Headers | null = null
+@@ -1220,9 +1233,10 @@ async function impersonateFetchViaSubprocess(
+         `[impersonate] profile=${profile} ${method} ${url.slice(0, 120)} -> ${parsed.status} ` +
+           `(streaming, proxy=${proxy || "none"}, ct=${responseContentType || "n/a"})`,
+       )
+-      if (parsed.status === 429) {
++      if (parsed.status === 403 || parsed.status === 429) {
+         // Hold the response until close so the FreeUsageLimit body can be
+-        // inspected and, when enabled, transparently rerouted.
++        // inspected and, when enabled, transparently rerouted. Cloudflare and
++        // the Console return the same envelope under either status.
+         errorBuffering = true
+         errorStatus = parsed.status
+         errorHeaders = headers
