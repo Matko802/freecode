@@ -1,7 +1,7 @@
 From 81c84bf1448aef4a35d05f57177ae9f63f076a68 Mon Sep 17 00:00:00 2001
 From: Matko <matko@localhost>
 Date: Fri, 11 Dec 2026 16:53:31 +0100
-Subject: [PATCH] route all external egress through tor and fail closed
+Subject: [PATCH 1/2] route all external egress through tor and fail closed
 
 ---
  packages/core/src/larpcode-egress.ts          | 10 ++-
@@ -465,6 +465,99 @@ index a3672cc..4777497 100644
        outputHashMode = "recursive";
      };
  in
+-- 
+2.56.1
+
+
+From da04f450a170ef643446fd64c93c3cd049d1f983 Mon Sep 17 00:00:00 2001
+From: Matko <matko@localhost>
+Date: Fri, 11 Dec 2026 17:03:18 +0100
+Subject: [PATCH 2/2] rename the product to FreeCode
+
+---
+ packages/cli/script/build.ts                 | 4 ++--
+ packages/cli/src/acp/service.ts              | 6 +++---
+ packages/cli/src/commands/commands.ts        | 2 +-
+ packages/cli/src/commands/handlers/doctor.ts | 2 +-
+ 4 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
+index c78f2d2..d59cb8e 100644
+--- a/packages/cli/script/build.ts
++++ b/packages/cli/script/build.ts
+@@ -203,7 +203,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
+       outfile: path.join(outdir, name, "bin", binary),
+       execArgv: [
+         "--smol",
+-        `--user-agent=larpcode/${Script.channel}/${Script.version}/cli`,
++        `--user-agent=freecode/${Script.channel}/${Script.version}/cli`,
+         "--use-system-ca",
+         "--no-warnings",
+         "--",
+@@ -212,7 +212,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
+     },
+     define: {
+       OPENCODE_VERSION: `'${Script.version}'`,
+-      OPENCODE_CLI_NAME: "'larpcode'",
++      OPENCODE_CLI_NAME: "'freecode'",
+       ...(process.env.LARPCODE_CLI_DISTRIBUTION === "1"
+         ? { LARPCODE_CLI_DISTRIBUTION: "'1'" }
+         : process.env.LARPCODE_DESKTOP_DISTRIBUTION === "1"
+diff --git a/packages/cli/src/acp/service.ts b/packages/cli/src/acp/service.ts
+index a6417e8..24ea0ff 100644
+--- a/packages/cli/src/acp/service.ts
++++ b/packages/cli/src/acp/service.ts
+@@ -121,13 +121,13 @@ export function make(input: {
+       yield* Ref.set(input.capabilities, ACPCapabilities.parse(params.clientCapabilities))
+       const authMethod: AuthMethod = {
+         description: "Run `larpcode auth login` in the terminal",
+-        name: "Login with LarpCode",
++        name: "Login with FreeCode",
+         id: AuthMethodID,
+         ...(params.clientCapabilities?.auth?.terminal ? { type: "terminal" as const, args: ["--login"] } : {}),
+       }
+       if (params.clientCapabilities?._meta?.["terminal-auth"] === true) {
+         authMethod._meta = {
+-          "terminal-auth": { command: "larpcode", args: ["auth", "login"], label: "LarpCode Login" },
++          "terminal-auth": { command: "larpcode", args: ["auth", "login"], label: "FreeCode Login" },
+         }
+       }
+       return {
+@@ -141,7 +141,7 @@ export function make(input: {
+         },
+         authMethods: [authMethod],
+         _meta: { steering: { supported: true } },
+-        agentInfo: { name: "LarpCode", version: OPENCODE_VERSION },
++        agentInfo: { name: "FreeCode", version: OPENCODE_VERSION },
+       }
+     }),
+     authenticate: Effect.fnUntraced(function* (params) {
+diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
+index 757e792..e791c68 100644
+--- a/packages/cli/src/commands/commands.ts
++++ b/packages/cli/src/commands/commands.ts
+@@ -47,7 +47,7 @@ const PermissionParams = {
+ }
+ 
+ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "larpcode", {
+-  description: "LarpCode command line interface",
++  description: "FreeCode command line interface",
+   params: {
+     ...ServerParams,
+     ...PermissionParams,
+diff --git a/packages/cli/src/commands/handlers/doctor.ts b/packages/cli/src/commands/handlers/doctor.ts
+index df4fd8c..897f285 100644
+--- a/packages/cli/src/commands/handlers/doctor.ts
++++ b/packages/cli/src/commands/handlers/doctor.ts
+@@ -122,7 +122,7 @@ const handler = Effect.fn("cli.doctor")(function* (input: Runtime.Input<typeof C
+   })
+ 
+   checks.push({
+-    name: "LarpCode CLI",
++    name: "FreeCode CLI",
+     status: "ok",
+     detail: `${process.execPath} · v${OPENCODE_VERSION}`,
+   })
 -- 
 2.56.1
 

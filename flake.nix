@@ -1,5 +1,5 @@
 {
-  description = "Self-updating OpenCode manager that fetches official releases at runtime";
+  description = "FreeCode: a LarpCode fork with Tor-only egress";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-unstable";
@@ -16,14 +16,12 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        larpcode = pkgs.callPackage ./larpcode.nix { };
-        opencode-manager = pkgs.callPackage ./package.nix { };
-        default = larpcode;
+        freecode = pkgs.callPackage ./freecode.nix { };
+        default = freecode;
       });
 
       overlays.default = final: _prev: {
-        larpcode = final.callPackage ./larpcode.nix { };
-        opencode-manager = final.callPackage ./package.nix { };
+        freecode = final.callPackage ./freecode.nix { };
       };
     };
 }

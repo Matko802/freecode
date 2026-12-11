@@ -23,7 +23,7 @@ let
   node_modules =
     finalAttrs:
     stdenv.mkDerivation {
-      pname = "${finalAttrs.pname}-node_modules";
+      pname = "larpcode-node_modules";
       inherit (finalAttrs) version src;
 
       __structuredAttrs = true;
@@ -77,10 +77,10 @@ let
     };
 in
 stdenv.mkDerivation (finalAttrs: {
-  pname = "larpcode";
+  pname = "freecode";
   inherit version src;
 
-  patches = [ ./larpcode-anon.patch ];
+  patches = [ ./freecode-anon.patch ];
 
   __structuredAttrs = true;
   strictDeps = true;
@@ -124,9 +124,9 @@ stdenv.mkDerivation (finalAttrs: {
   installPhase = ''
     runHook preInstall
 
-    install -Dm755 dist/cli-*/bin/opencode $out/bin/larpcode
+    install -Dm755 dist/cli-*/bin/opencode $out/bin/freecode
 
-    wrapProgram $out/bin/larpcode \
+    wrapProgram $out/bin/freecode \
       --set OPENCODE_DISABLE_AUTOUPDATE true \
       --set DO_NOT_TRACK 1 \
       --set LARPCODE_FORCE_TOR 1 \
@@ -140,9 +140,9 @@ stdenv.mkDerivation (finalAttrs: {
         ]
       }
 
-    install -Dm644 cli.json $out/share/larpcode/cli.json
-    install -Dm644 config.json $out/share/larpcode/config.json
-    install -Dm644 ../../packages/web/public/theme.json $out/share/larpcode/theme.json
+    install -Dm644 cli.json $out/share/freecode/cli.json
+    install -Dm644 config.json $out/share/freecode/config.json
+    install -Dm644 ../../packages/web/public/theme.json $out/share/freecode/theme.json
 
     runHook postInstall
   '';
@@ -150,13 +150,13 @@ stdenv.mkDerivation (finalAttrs: {
   dontStrip = true;
 
   passthru.jsonschema = {
-    cli = "${finalAttrs.finalPackage}/share/larpcode/cli.json";
-    config = "${finalAttrs.finalPackage}/share/larpcode/config.json";
-    theme = "${finalAttrs.finalPackage}/share/larpcode/theme.json";
+    cli = "${finalAttrs.finalPackage}/share/freecode/cli.json";
+    config = "${finalAttrs.finalPackage}/share/freecode/config.json";
+    theme = "${finalAttrs.finalPackage}/share/freecode/theme.json";
   };
 
   meta = {
-    description = "LarpCode fork that forces every external connection through Tor";
+    description = "FreeCode (LarpCode fork) that forces every external connection through Tor";
     homepage = "https://github.com/Tazmyan/LarpCode";
     license = lib.licenses.mit;
     sourceProvenance = with lib.sourceTypes; [ fromSource ];
@@ -164,6 +164,6 @@ stdenv.mkDerivation (finalAttrs: {
       "aarch64-linux"
       "x86_64-linux"
     ];
-    mainProgram = "larpcode";
+    mainProgram = "freecode";
   };
 })
