@@ -1,7 +1,7 @@
 From 81c84bf1448aef4a35d05f57177ae9f63f076a68 Mon Sep 17 00:00:00 2001
 From: Matko <matko@localhost>
 Date: Fri, 11 Dec 2026 16:53:31 +0100
-Subject: [PATCH 1/2] route all external egress through tor and fail closed
+Subject: [PATCH 1/3] route all external egress through tor and fail closed
 
 ---
  packages/core/src/larpcode-egress.ts          | 10 ++-
@@ -472,7 +472,7 @@ index a3672cc..4777497 100644
 From da04f450a170ef643446fd64c93c3cd049d1f983 Mon Sep 17 00:00:00 2001
 From: Matko <matko@localhost>
 Date: Fri, 11 Dec 2026 17:03:18 +0100
-Subject: [PATCH 2/2] rename the product to FreeCode
+Subject: [PATCH 2/3] rename the product to FreeCode
 
 ---
  packages/cli/script/build.ts                 | 4 ++--
@@ -558,6 +558,126 @@ index df4fd8c..897f285 100644
      status: "ok",
      detail: `${process.execPath} · v${OPENCODE_VERSION}`,
    })
+-- 
+2.56.1
+
+
+From 96ec95e8ac36137fc2f97d7a3f35f68c59a6ed9f Mon Sep 17 00:00:00 2001
+From: Matko <matko@localhost>
+Date: Fri, 11 Dec 2026 17:20:25 +0100
+Subject: [PATCH 3/3] restart tor when the proxy dies and verify control
+ ownership
+
+---
+ .../core/src/larpcode-socks-dispatcher.ts     | 28 +++++++++++----
+ packages/core/src/larpcode-tor.ts             | 35 +++++++++++++++----
+ 2 files changed, 51 insertions(+), 12 deletions(-)
+
+diff --git a/packages/core/src/larpcode-socks-dispatcher.ts b/packages/core/src/larpcode-socks-dispatcher.ts
+index f8a5468..403baba 100644
+--- a/packages/core/src/larpcode-socks-dispatcher.ts
++++ b/packages/core/src/larpcode-socks-dispatcher.ts
+@@ -295,12 +295,28 @@ export async function torFetch(input: Parameters<typeof globalThis.fetch>[0], in
+   // undici.fetch accepts a dispatcher option that overrides the global.
+   // Pass our tor agent so this exact call goes through SOCKS5 regardless
+   // of what the global dispatcher is set to.
+-  const res = (await (undici as unknown as {
+-    fetch: (
+-      u: Parameters<typeof globalThis.fetch>[0],
+-      init?: Omit<RequestInit, "dispatcher"> & { dispatcher?: unknown },
+-    ) => Promise<Response>
+-  }).fetch(input, { ...init, dispatcher: _torFetchAgent })) as Response
++  const deadline = Date.now() + 30_000
++  let res: Response | undefined
++  for (;;) {
++    await awaitTor()
++    try {
++      res = (await (undici as unknown as {
++        fetch: (
++          u: Parameters<typeof globalThis.fetch>[0],
++          init?: Omit<RequestInit, "dispatcher"> & { dispatcher?: unknown },
++        ) => Promise<Response>
++      }).fetch(input, { ...init, dispatcher: _torFetchAgent })) as Response
++      break
++    } catch (e) {
++      const cause = (e as { cause?: unknown }).cause
++      const retryable = /ECONNREFUSED|ECONNRESET|EHOSTUNREACH|socks5 timeout/i.test(`${String(e)} ${String(cause)}`)
++      if (!retryable || Date.now() > deadline) throw e
++      diag(`[torFetch] tor unavailable (${(e as Error).message}); restarting and retrying`)
++      resetTorFetchAgent()
++      _torReady = null
++      await new Promise((r) => setTimeout(r, 500))
++    }
++  }
+   try {
+     diag(`[torFetch] <- status=${res.status} url=${res.url}`)
+   } catch { /* ignore */ }
+diff --git a/packages/core/src/larpcode-tor.ts b/packages/core/src/larpcode-tor.ts
+index 483eee0..5f313cc 100644
+--- a/packages/core/src/larpcode-tor.ts
++++ b/packages/core/src/larpcode-tor.ts
+@@ -146,7 +146,12 @@ async function stopStaleTor(): Promise<void> {
+ let starting: Promise<EnsureTorResult> | null = null
+ 
+ export async function ensureTor(): Promise<EnsureTorResult> {
+-  if (state?.bootstrapped) return { status: "ready", pid: state.pid, booted_ms: 0, fresh_start: false }
++  if (state?.bootstrapped) {
++    if ((await isPortOpen(TOR_CONTROL_PORT)) && (await isPortOpen(TOR_HTTP_PORT))) {
++      return { status: "ready", pid: state.pid, booted_ms: 0, fresh_start: false }
++    }
++    state = null
++  }
+   if (!starting) {
+     starting = startTor().finally(() => {
+       starting = null
+@@ -155,6 +160,20 @@ export async function ensureTor(): Promise<EnsureTorResult> {
+   return starting
+ }
+ 
++// A tor process is only "ours" when our control cookie authenticates against
++// it. Another LarpCode profile (or a system tor) can own the fixed proxy ports;
++// reusing it would leave NEWNYM pointing at a cookie we do not control.
++async function controlAuthenticates(): Promise<boolean> {
++  const cookie = readAuthCookie()
++  if (!cookie) return false
++  try {
++    const res = await sendControl([`AUTHENTICATE ${cookie}`, "QUIT"], 3000)
++    return /250 OK/.test(res)
++  } catch {
++    return false
++  }
++}
++
+ async function startTor(): Promise<EnsureTorResult> {
+   // Already launched by this sidecar and bootstrapped — nothing to do.
+   if (state && state.bootstrapped) {
+@@ -164,17 +183,21 @@ async function startTor(): Promise<EnsureTorResult> {
+   const bin = torBinaryPath()
+   if (!bin) return { status: "skipped", reason: "tor binary not bundled with this install" }
+ 
+-  // Reuse an existing tor from a previous sidecar lifetime only if both its
+-  // control port and HTTP tunnel answer. An older process without the tunnel
+-  // is shut down (best effort) so a fresh one can bind both ports; if it
+-  // cannot be stopped the launch below fails, which keeps egress closed.
++  // Reuse an existing tor from a previous sidecar lifetime only if its control
++  // port and HTTP tunnel answer AND our cookie authenticates. An older process
++  // without the tunnel is shut down (best effort) so a fresh one can bind both
++  // ports; if it cannot be stopped the launch below fails, which keeps egress
++  // closed.
+   if (await isPortOpen(TOR_CONTROL_PORT)) {
+     if (await isPortOpen(TOR_HTTP_PORT)) {
++      if (!(await controlAuthenticates())) {
++        return { status: "skipped", reason: "another tor process owns the proxy ports" }
++      }
+       state = { pid: 0, startedAt: Date.now(), bootstrapped: true }
+       return { status: "ready", pid: 0, booted_ms: 0, fresh_start: false }
+     }
+     await stopStaleTor()
+-    if (await isPortOpen(TOR_HTTP_PORT)) {
++    if (await isPortOpen(TOR_HTTP_PORT) && (await controlAuthenticates())) {
+       state = { pid: 0, startedAt: Date.now(), bootstrapped: true }
+       return { status: "ready", pid: 0, booted_ms: 0, fresh_start: false }
+     }
 -- 
 2.56.1
 

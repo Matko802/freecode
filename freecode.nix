@@ -131,6 +131,7 @@ stdenv.mkDerivation (finalAttrs: {
       --set DO_NOT_TRACK 1 \
       --set LARPCODE_FORCE_TOR 1 \
       --set LARPCODE_EGRESS tor \
+      --set LARPCODE_FREE_FALLBACK 0 \
       --set LARPCODE_TOR_BIN ${tor}/bin/tor \
       --suffix PATH : ${lib.makeBinPath [ ripgrep ]} \
       --prefix LD_LIBRARY_PATH : ${
