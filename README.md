@@ -12,7 +12,7 @@ from official release tarballs into `~/.opencode`.
 ## Try it
 
 ```bash
-nix run github:Matko802/opencode-flake
+nix run github:Matko802/opencode-manager
 ```
 
 The package provides two commands:
@@ -41,7 +41,7 @@ restores the cursor cleanly, including on Ctrl-C.
 
 ```nix
 opencode-manager = {
-  url = "github:Matko802/opencode-flake";
+  url = "github:Matko802/opencode-manager";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
