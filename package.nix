@@ -13,6 +13,8 @@
   jq,
   wayland,
   libxcb,
+  alsa-lib,
+  libpulseaudio,
   rustPlatform,
 }:
 let
@@ -45,7 +47,7 @@ let
     "--prefix"
     "LD_LIBRARY_PATH"
     ":"
-    "${lib.makeLibraryPath [ wayland libxcb ]}"
+    "${lib.makeLibraryPath [ wayland libxcb alsa-lib libpulseaudio ]}"
     "--set"
     "OPENCODE_NIX_LOADER"
     loader
