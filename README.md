@@ -1,92 +1,99 @@
-# FreeCode
+# opencode-manager
 
-FreeCode is a source build of [LarpCode](https://github.com/Tazmyan/LarpCode)
-(an OpenCode fork) hardened so every external connection leaves through a
-bundled Tor process. It replaces `opencode-manager` in this flake: the flake now
-ships one package, `freecode`, and it is the default output.
+A small Nix package that installs a self-updating OpenCode manager. The Nix
+store only contains the manager script; the actual OpenCode binary is fetched
+from official release tarballs into `~/.opencode`.
 
-- Upstream: https://github.com/Tazmyan/LarpCode
-- Base version: 1.0.2 (OpenCode 2.3 wire protocol)
+- Upstream: https://github.com/sst/opencode
+- Tarballs: official `@opencode/cli-<platform>` packages from the npm registry
+- Manager install dir: `${OPENCODE_HOME:-~/.opencode}`
 - Platforms: `x86_64-linux`, `aarch64-linux`
 
-## What the hardening changes
-
-`freecode.nix` builds upstream LarpCode and applies `freecode-anon.patch`.
-LarpCode only sent `opencode.ai` traffic through Tor. FreeCode removes that
-allowlist:
-
-- Every non-loopback `fetch`, including the global override, goes through Tor
-  SOCKS5. This covers model providers (including BYOK), model catalogs, update
-  lookups, auth, and plugins.
-- `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` point at Tor's HTTP CONNECT
-  tunnel, so Bun's native fetch, WebSocket clients and child processes inherit
-  the same route.
-- Tor binds an `HTTPTunnelPort` next to SOCKS5 and the control port. A stale Tor
-  without the tunnel is shut down and replaced instead of being reused with a
-  dead proxy port.
-- There is no direct path around Tor. If Tor is not running or cannot
-  bootstrap, the request fails instead of leaking from your real address. The
-  wrapper sets `LARPCODE_FORCE_TOR=1` and `LARPCODE_EGRESS=tor`, so this is
-  always on.
-- A free-pool refusal no longer ends the session. When opencode.ai returns
-  `FreeUsageLimitError`, the request is rerouted to a fallback provider with
-  the conversation history intact, so the next prompt in the same session keeps
-  working. Set a DeepSeek key (`LARPCODE_DEEPSEEK_KEY`, `DEEPSEEK_API_KEY`, or
-  the console credential) for full-history, tool-capable replies; without one,
-  the anonymous Pollinations endpoint receives a trimmed recent context. The
-  `Free fallback` setting in the TUI/desktop controls this and is on by default.
-- `LARPCODE_CURL_IMPERSONATE` points at nixpkgs `curl-impersonate`, so
-  opencode.ai requests carry a real browser TLS fingerprint instead of Bun's
-  fixed ClientHello.
-- Requests wait for Tor to bootstrap (up to 20 s) instead of failing on the
-  first request.
-
-The binary is installed as `freecode`; the help and version output use the
-FreeCode name. Internal `LARPCODE_*` environment variables and data paths keep
-the upstream names so the fork stays rebasable.
-
-## Projects and history
-
-FreeCode keeps LarpCode's normal data directory, so projects, workspaces and
-session history persist across launches. To wipe history and rotate the local
-fingerprint and Tor circuit, use the built-in deep reset:
-
-```bash
-freecode reset --deep
-freecode reset --deep --nuke-credentials
-```
-
-## Use it
+## Try it
 
 ```bash
 nix run github:Matko802/opencode-flake
 ```
 
-Or install it in a NixOS/home-manager configuration:
+The package provides two commands:
+
+- `opencode` launches OpenCode, installing the latest release on first run and
+  offering updates before later launches.
+- `opencode-manager` manages installed versions, with an interactive picker:
+
+```text
+  opencode version manager
+  installed 2.1.4   latest 2.2.1
+
+  ❯ 2.2.1  latest
+    2.2.0
+    2.1.4  installed
+    2.1.3
+    ...
+
+  ↑/↓ choose   enter install   q quit
+```
+
+Downloads use an animated colored progress bar that stays on one line and
+restores the cursor cleanly, including on Ctrl-C.
+
+## Use in your NixOS flake
 
 ```nix
-freecode = {
+opencode-manager = {
   url = "github:Matko802/opencode-flake";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
 
 ```nix
-nixpkgs.overlays = [ inputs.freecode.overlays.default ];
+nixpkgs.overlays = [ inputs.opencode-manager.overlays.default ];
 ```
 
 ```nix
-environment.systemPackages = [ pkgs.freecode ];
+environment.systemPackages = with pkgs; [
+  opencode-manager
+];
 ```
 
-## Caveats
+## Manager commands
 
-- First run migrates your existing `~/.local/share/opencode/opencode.db` to the
-  OpenCode 2.3 schema. Back it up first if you still need an older OpenCode
-  binary.
-- Out-of-process tools that ignore proxy environment variables (for example raw
-  SSH or UDP) are not covered. Tor enforcement happens at the app's
-  fetch/undici/WebSocket layer, and child processes inherit the proxy env.
-- Tor exits are often rate-limited by free model pools. FreeCode reroutes the
-  refused request to the fallback provider and keeps the session alive; rotate
-  the circuit with `freecode reset --deep` if the fallback is also throttled.
+```bash
+opencode-manager                 # interactive version picker
+opencode-manager select          # interactive version picker
+opencode-manager status          # show installed and latest versions
+opencode-manager versions        # list installable stable versions
+opencode-manager update          # install the latest version now
+opencode-manager install 2.2.0   # install a specific version
+opencode-manager check           # exit 0 when an update is available
+opencode-manager version         # print the installed version
+opencode-manager path            # print the installed binary path
+```
+
+The picker supports arrows, `j`/`k`, Page Up/Page Down, Home/End, Enter to
+install, and `q` to quit. When stdin is not a terminal it prints the version
+list instead.
+
+## Environment
+
+- `OPENCODE_NO_UPDATE=1` — skip the update check.
+- `OPENCODE_AUTO_UPDATE=1` — update without asking.
+- `OPENCODE_HOME=/path` — where the binary and version file live
+  (default `~/.opencode`).
+- `OPENCODE_UPDATE_API=url` — override the update API endpoint.
+- `OPENCODE_REGISTRY=url` — override the npm registry base URL.
+- `OPENCODE_NO_PROGRESS=1` — disable the animated download bar.
+- `NO_COLOR=1` — disable colors while keeping the progress bar.
+
+The manager sets `OPENCODE_DISABLE_AUTOUPDATE=1` for the child process so
+OpenCode's built-in updater does not conflict with it.
+
+## Notes
+
+- The binary lives outside the Nix store, so it is not reproducible and Nix
+  cannot roll it back. Nix rebuilds only change the manager, not OpenCode.
+- The flake does not need to be updated for new OpenCode releases.
+- The old `update.sh` script and the nightly self-update timer are obsolete;
+  remove the timer if it is still installed.
+- To uninstall, remove `opencode-manager` from `systemPackages` or the profile,
+  then delete the managed install: `rm -rf ~/.opencode`.

@@ -1,0 +1,12 @@
+[package]
+name = "opencode-picker"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "opencode-picker"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.30"
+crossterm = "0.29"
