@@ -87,6 +87,26 @@ fn colored(style: Style, color: bool, value: Color) -> Style {
     }
 }
 
+fn parse_version(version: &str) -> Option<[u64; 3]> {
+    let version = version.trim_start_matches('v');
+    let core = version.split('-').next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some([major, minor, patch])
+}
+
+fn is_downgrade(selected: &str, installed: Option<&str>) -> bool {
+    match (parse_version(selected), installed.and_then(parse_version)) {
+        (Some(selected), Some(installed)) => selected < installed,
+        _ => false,
+    }
+}
+
 fn draw(frame: &mut Frame, state: &mut PickerState, options: &Options) {
     let area = frame.area();
     let rows = area.height as usize;
@@ -112,6 +132,7 @@ fn draw(frame: &mut Frame, state: &mut PickerState, options: &Options) {
     let accent2 = Color::Indexed(51);
     let muted = Color::Indexed(244);
     let good = Color::Indexed(46);
+    let warn = Color::Indexed(214);
     let bold = Modifier::BOLD;
     let pointer = if options.unicode { "❯" } else { ">" };
     let up = if options.unicode { "↑" } else { "^" };
@@ -240,7 +261,18 @@ fn draw(frame: &mut Frame, state: &mut PickerState, options: &Options) {
     } else {
         lines.push(Line::from(""));
     }
-    lines.push(Line::from(""));
+    let selected_version = &options.versions[state.selected];
+    if is_downgrade(selected_version, options.installed.as_deref()) {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "warning: downgrade may corrupt your files",
+                colored(base_style(options.color), options.color, warn),
+            ),
+        ]));
+    } else {
+        lines.push(Line::from(""));
+    }
     let help = if cols >= 44 {
         format!(
             "  {} choose   {} install   {} quit",

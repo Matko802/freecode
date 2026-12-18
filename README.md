@@ -73,7 +73,9 @@ opencode-manager path            # print the installed binary path
 
 The picker supports arrows, `j`/`k`, Page Up/Page Down, Home/End, Enter to
 install, and `q` to quit. When stdin is not a terminal it prints the version
-list instead.
+list instead. Selecting an older version shows a warning and asks for
+confirmation before downgrading, since OpenCode data migrations are not
+reversible.
 
 ## Environment
 
