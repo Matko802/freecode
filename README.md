@@ -5,7 +5,8 @@ store only contains the manager script; the actual OpenCode binary is fetched
 from official release tarballs into `~/.opencode`.
 
 - Upstream: https://github.com/sst/opencode
-- Tarballs: official `@opencode/cli-<platform>` packages from the npm registry
+- Tarballs: official `@opencode/cli-<platform>` and legacy
+  `opencode-<platform>` packages from the npm registry
 - Manager install dir: `${OPENCODE_HOME:-~/.opencode}`
 - Platforms: `x86_64-linux`, `aarch64-linux`
 
@@ -34,8 +35,8 @@ The package provides two commands:
   ↑/↓ choose   enter install   q quit
 ```
 
-Downloads use an animated colored progress bar that stays on one line and
-restores the cursor cleanly, including on Ctrl-C.
+Downloads use an animated progress bar that stays on one line and restores
+the cursor cleanly, including on Ctrl-C.
 
 ## Use in your NixOS flake
 

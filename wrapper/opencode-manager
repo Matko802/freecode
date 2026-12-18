@@ -47,8 +47,6 @@ else
   sel_bg=""
 fi
 
-rainbow=(196 202 208 214 220 226 190 154 118 82 46 47 48 49 50 51 45 39 33 27 21 57 93 129 165 201 207 213)
-
 unicode=0
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *UTF-8*|*utf-8*|*UTF8*|*utf8*) unicode=1 ;;
@@ -157,20 +155,6 @@ term_cols() {
   printf '%s' "$cols"
 }
 
-gradient_text() {
-  local text="$1" offset="${2:-0}" i ch color_out out=""
-  if [ "$use_color" = 0 ]; then
-    printf '%s' "$text"
-    return 0
-  fi
-  for (( i=0; i<${#text}; i++ )); do
-    ch="${text:i:1}"
-    color_out="${rainbow[$(( (i + offset) % ${#rainbow[@]} ))]}"
-    out+="${esc}[38;5;${color_out}m${ch}"
-  done
-  printf '%s%s' "$out" "$reset"
-}
-
 spinner_wait() {
   local pid="$1" label="$2" frame=0
   if [ -t 2 ]; then
@@ -216,8 +200,8 @@ content_length() {
 }
 
 render_progress() {
-  local current="$1" total="$2" speed="$3" frame="$4" offset="$5"
-  local cols width pct filled i head color_out bar pct_txt speed_txt size_txt spin mode
+  local current="$1" total="$2" speed="$3" frame="$4"
+  local cols width pct filled i head bar pct_txt speed_txt size_txt spin mode
   cols="${download_cols:-80}"
   if (( cols >= 78 )); then
     mode=full
@@ -239,14 +223,12 @@ render_progress() {
     if (( pct < 0 )); then pct=0; fi
     filled=$(( width * pct / 100 ))
     if (( filled > width )); then filled=width; fi
-    for (( i=0; i<filled; i++ )); do
-      if [ "$use_color" = 1 ]; then
-        color_out="${rainbow[$(( (i + offset) % ${#rainbow[@]} ))]}"
-        bar+="${esc}[38;5;${color_out}m${bar_full}"
-      else
+    if (( filled > 0 )); then
+      if [ "$use_color" = 1 ]; then bar+="$accent"; fi
+      for (( i=0; i<filled; i++ )); do
         bar+="$bar_full"
-      fi
-    done
+      done
+    fi
     if (( filled < width )); then
       bar+="$dim"
       for (( i=filled; i<width; i++ )); do
@@ -260,8 +242,7 @@ render_progress() {
     for (( i=0; i<width; i++ )); do
       if (( i >= head - 4 && i < head )); then
         if [ "$use_color" = 1 ]; then
-          color_out="${rainbow[$(( (i + offset) % ${#rainbow[@]} ))]}"
-          bar+="${esc}[38;5;${color_out}m${bar_full}"
+          bar+="${accent}${bar_full}"
         else
           bar+="$bar_full"
         fi
@@ -297,7 +278,7 @@ render_progress() {
 
 download() {
   local url="$1" output="$2"
-  local total current last_size=0 speed=0 frame=0 offset=0 pid start last now dt inst elapsed_us avg
+  local total current last_size=0 speed=0 frame=0 pid start last now dt inst elapsed_us avg
   if [ ! -t 2 ] || [ -n "${OPENCODE_NO_PROGRESS:-}" ]; then
     curl -fsSL --connect-timeout 10 -o "$output" "$url"
     return $?
@@ -328,9 +309,8 @@ download() {
     if (( frame % 10 == 0 )); then
       download_cols="$(term_cols)"
     fi
-    render_progress "$current" "$total" "$speed" "$frame" "$offset"
+    render_progress "$current" "$total" "$speed" "$frame"
     frame=$(( frame + 1 ))
-    offset=$(( offset + 1 ))
     sleep 0.1
   done
   if ! wait "$pid"; then
@@ -406,40 +386,58 @@ target_name() {
 }
 
 fetch_registry_json() {
-  local out="$1" scope="$2" target="$3" url pid
-  url="${registry_base}/${scope}/cli-${target}"
-  if [ -t 2 ] && [ -z "${OPENCODE_NO_PROGRESS:-}" ]; then
-    curl -fsSL --connect-timeout 5 --max-time 30 -H 'Accept: application/vnd.npm.install-v1+json' -o "$out" "$url" 2>/dev/null &
-    pid=$!
-    spinner_wait "$pid" "Loading available versions"
-    wait "$pid"
-  else
-    curl -fsSL --connect-timeout 5 --max-time 30 -H 'Accept: application/vnd.npm.install-v1+json' -o "$out" "$url" 2>/dev/null
-  fi
+  local out="$1" package="$2" url
+  url="${registry_base}/${package}"
+  curl -fsSL --connect-timeout 5 --max-time 30 -H 'Accept: application/vnd.npm.install-v1+json' -o "$out" "$url" 2>/dev/null
 }
 
 list_versions() {
-  local scope target tmp
+  local scope target tmp_new tmp_legacy pid
   scope="$(package_scope)"
   target="$(target_name)" || return 1
-  tmp="$(mktemp "${TMPDIR:-/tmp}/opencode-manager-versions.XXXXXX")"
-  if ! fetch_registry_json "$tmp" "$scope" "$target"; then
-    rm -f "$tmp"
+  tmp_new="$(mktemp "${TMPDIR:-/tmp}/opencode-manager-versions.XXXXXX")"
+  tmp_legacy="$(mktemp "${TMPDIR:-/tmp}/opencode-manager-versions.XXXXXX")"
+  (
+    fetch_registry_json "$tmp_new" "${scope}/cli-${target}" || true
+    fetch_registry_json "$tmp_legacy" "opencode-${target}" || true
+  ) &
+  pid=$!
+  if [ -t 2 ] && [ -z "${OPENCODE_NO_PROGRESS:-}" ]; then
+    spinner_wait "$pid" "Loading available versions"
+  fi
+  wait "$pid" || true
+  if [ ! -s "$tmp_new" ] && [ ! -s "$tmp_legacy" ]; then
+    rm -f "$tmp_new" "$tmp_legacy"
     return 1
   fi
-  jq -r '.versions | keys[] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$tmp" | sort -uVr || true
-  rm -f "$tmp"
+  {
+    if [ -s "$tmp_new" ]; then
+      jq -r '.versions | keys[] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$tmp_new" 2>/dev/null || true
+    fi
+    if [ -s "$tmp_legacy" ]; then
+      jq -r '.versions | keys[] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$tmp_legacy" 2>/dev/null || true
+    fi
+  } | sort -uVr
+  rm -f "$tmp_new" "$tmp_legacy"
 }
 
 install_version() {
-  local version="${1:-}" scope target url new
+  local version="${1:-}" scope target package url new
   version="${version#v}"
   case "$version" in
     ""|*[!0-9A-Za-z.+-]*) say "invalid version '$version'"; return 1 ;;
   esac
   scope="$(package_scope)"
   target="$(target_name)" || return 1
-  url="${registry_base}/${scope}/cli-${target}/-/cli-${target}-${version}.tgz"
+  case "$version" in
+    0.*|1.*)
+      package="opencode-${target}"
+      ;;
+    *)
+      package="${scope}/cli-${target}"
+      ;;
+  esac
+  url="${registry_base}/${package}/-/${package##*/}-${version}.tgz"
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/opencode-manager.XXXXXX")"
   say "installing opencode ${version}"
   if ! download "$url" "$tmp_dir/opencode.tgz"; then

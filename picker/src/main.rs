@@ -14,11 +14,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal};
 
-const RAINBOW: [u8; 28] = [
-    196, 202, 208, 214, 220, 226, 190, 154, 118, 82, 46, 47, 48, 49, 50, 51, 45, 39, 33, 27, 21,
-    57, 93, 129, 165, 201, 207, 213,
-];
-
 struct Options {
     installed: Option<String>,
     latest: Option<String>,
@@ -92,24 +87,6 @@ fn colored(style: Style, color: bool, value: Color) -> Style {
     }
 }
 
-fn gradient_line(text: &str, offset: usize, color: bool) -> Line<'static> {
-    if !color {
-        return Line::from(text.to_string());
-    }
-    let spans: Vec<Span> = text
-        .chars()
-        .enumerate()
-        .map(|(index, ch)| {
-            let shade = RAINBOW[(index + offset) % RAINBOW.len()];
-            Span::styled(
-                ch.to_string(),
-                Style::new().fg(Color::Indexed(shade)),
-            )
-        })
-        .collect();
-    Line::from(spans)
-}
-
 fn draw(frame: &mut Frame, state: &mut PickerState, options: &Options) {
     let area = frame.area();
     let rows = area.height as usize;
@@ -140,10 +117,13 @@ fn draw(frame: &mut Frame, state: &mut PickerState, options: &Options) {
     let up = if options.unicode { "↑" } else { "^" };
     let down = if options.unicode { "↓" } else { "v" };
     let mut lines: Vec<Line> = Vec::new();
-    let title_offset = (state.selected + state.top) * 2;
-    let mut title = vec![Span::raw("  ")];
-    title.extend(gradient_line("opencode version manager", title_offset, options.color).spans);
-    lines.push(Line::from(title));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            "opencode version manager",
+            colored(base_style(options.color), options.color, accent).add_modifier(bold),
+        ),
+    ]));
     if let Some(installed) = &options.installed {
         lines.push(Line::from(vec![
             Span::raw("  "),
